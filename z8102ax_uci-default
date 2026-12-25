@@ -1,0 +1,73 @@
+# Beware! This script will be in /rom/etc/uci-defaults/ as part of the image.
+# Uncomment lines to apply:
+#
+wlan_name="OpenWrt"
+# Pilihan encryption: 'owe' (Enhanced Open, tanpa password & terenkripsi) atau 'none'
+wlan_encryption="owe"
+wlan_country="ID"
+#
+# root_password=""
+#
+# For 24.10 and earlier, the 'netmask' will default to '255.255.255.0':
+# lan_ip_address="192.168.1.1"
+#
+# But, make sure to use CIDR notation for 25.12 and later:
+# lan_ip_address="192.168.1.1/24"
+#
+# pppoe_username=""
+# pppoe_password=""
+
+# log potential errors
+exec >/tmp/setup.log 2>&1
+
+if [ -n "$root_password" ]; then
+  (echo "$root_password"; sleep 1; echo "$root_password") | passwd > /dev/null
+fi
+
+# Configure LAN
+if [ -n "$lan_ip_address" ]; then
+  uci set network.lan.ipaddr="$lan_ip_address"
+  uci commit network
+fi
+
+# Configure WLAN (Dual-Radio 802.11ax + Country ID + Open/OWE)
+if [ -n "$wlan_name" ]; then
+  # 1. Konfigurasi semua radio (wifi-device) sesuai band-nya
+  for idx in 0 1; do
+    band=$(uci -q get wireless.@wifi-device[$idx].band)
+    if [ -n "$band" ]; then
+      uci set wireless.@wifi-device[$idx].disabled='0'
+      [ -n "$wlan_country" ] && uci set wireless.@wifi-device[$idx].country="$wlan_country"
+
+      if [ "$band" = "2g" ]; then
+        uci set wireless.@wifi-device[$idx].channel='13'
+        uci set wireless.@wifi-device[$idx].htmode='HE40'
+      elif [ "$band" = "5g" ]; then
+        uci set wireless.@wifi-device[$idx].channel='161'
+        uci set wireless.@wifi-device[$idx].htmode='HE80'
+      fi
+    fi
+  done
+
+  # 2. Konfigurasi semua interface SSID (wifi-iface) dengan nama seragam
+  for idx in 0 1; do
+    if uci -q get wireless.@wifi-iface[$idx] >/dev/null; then
+      uci set wireless.@wifi-iface[$idx].disabled='0'
+      uci set wireless.@wifi-iface[$idx].ssid="$wlan_name"
+      uci set wireless.@wifi-iface[$idx].encryption="${wlan_encryption:-none}"
+      uci -q delete wireless.@wifi-iface[$idx].key
+    fi
+  done
+
+  uci commit wireless
+fi
+
+# Configure PPPoE
+if [ -n "$pppoe_username" -a -n "$pppoe_password" ]; then
+  uci set network.wan.proto=pppoe
+  uci set network.wan.username="$pppoe_username"
+  uci set network.wan.password="$pppoe_password"
+  uci commit network
+fi
+
+echo "All done!"
