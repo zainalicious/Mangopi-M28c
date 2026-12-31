@@ -159,4 +159,9 @@ https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/
 https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/special/packages.adb
 EOF
 
+# ---------------------------------------------------------
+# 7. Switch Theme
+# ---------------------------------------------------------
+uci set luci.main.mediaurlbase='/luci-static/footstrap'
+
 echo "All done!"
