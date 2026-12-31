@@ -1,7 +1,7 @@
 # Beware! This script will be in /rom/etc/uci-defaults/ as part of the image.
 # Uncomment lines to apply:
 #
-wlan_name="OpenWrt"
+wlan_name="Z8102AX-V2"
 # Pilihan encryption: 'owe' (Enhanced Open, tanpa password & terenkripsi) atau 'none'
 wlan_encryption="owe"
 wlan_country="ID"
@@ -24,15 +24,93 @@ if [ -n "$root_password" ]; then
   (echo "$root_password"; sleep 1; echo "$root_password") | passwd > /dev/null
 fi
 
-# Configure LAN
+# ---------------------------------------------------------
+# 1. Configure System (Hostname & Timezone Asia/Jakarta)
+# ---------------------------------------------------------
+uci set system.@system[0].hostname="$wlan_name"
+uci set system.@system[0].zonename='Asia/Jakarta'
+uci set system.@system[0].timezone='WIB-7'
+uci commit system
+
+# ---------------------------------------------------------
+# 2. Configure LAN (IP + RA Default Route: on available prefix)
+# ---------------------------------------------------------
 if [ -n "$lan_ip_address" ]; then
   uci set network.lan.ipaddr="$lan_ip_address"
-  uci commit network
+fi
+uci commit network
+
+# Mengatur RA Default Route ke "on available prefix" (default OpenWrt/odhcpd)
+# dan memastikan RA server aktif
+uci set dhcp.lan.ra='server'
+uci set dhcp.lan.ra_default='1'
+uci commit dhcp
+
+# ---------------------------------------------------------
+# 3. Configure Dual WAN (eth1 & eth2, Source Routing off, Metric)
+# ---------------------------------------------------------
+# WAN 1 (eth1) - IPv4 & IPv6
+uci set network.wan=interface
+uci set network.wan.proto='dhcp'
+uci set network.wan.device='eth1'
+uci set network.wan.metric='10'
+
+uci set network.wan6=interface
+uci set network.wan6.proto='dhcpv6'
+uci set network.wan6.device='eth1'
+uci set network.wan6.reqaddress='try'
+uci set network.wan6.reqprefix='auto'
+uci set network.wan6.sourcefilter='0'
+uci set network.wan6.metric='10'
+
+# WAN 2 (eth2) - IPv4 & IPv6
+uci set network.wanb=interface
+uci set network.wanb.proto='dhcp'
+uci set network.wanb.device='eth2'
+uci set network.wanb.metric='20'
+
+uci set network.wanb6=interface
+uci set network.wanb6.proto='dhcpv6'
+uci set network.wanb6.device='eth2'
+uci set network.wanb6.reqaddress='try'
+uci set network.wanb6.reqprefix='auto'
+uci set network.wanb6.sourcefilter='0'
+uci set network.wanb6.metric='20'
+
+uci commit network
+
+# ---------------------------------------------------------
+# 4. Configure Firewall (Tambahkan wanb/wanb6 & aktifkan masq6)
+# ---------------------------------------------------------
+# Cari index zone firewall yang bernama 'wan'
+wan_zone_idx=""
+i=0
+while uci -q get firewall.@zone[$i] >/dev/null; do
+  if [ "$(uci -q get firewall.@zone[$i].name)" = "wan" ]; then
+    wan_zone_idx=$i
+    break
+  fi
+  i=$((i + 1))
+done
+
+if [ -n "$wan_zone_idx" ]; then
+  # Pastikan semua interface WAN terdaftar di zone 'wan'
+  uci -q del_list firewall.@zone[$wan_zone_idx].network='wanb'
+  uci add_list firewall.@zone[$wan_zone_idx].network='wanb'
+  uci -q del_list firewall.@zone[$wan_zone_idx].network='wanb6'
+  uci add_list firewall.@zone[$wan_zone_idx].network='wanb6'
+
+  # Aktifkan IPv4 masquerade & IPv6 masquerade6
+  uci set firewall.@zone[$wan_zone_idx].masq='1'
+  uci set firewall.@zone[$wan_zone_idx].masq6='1'
+  uci commit firewall
 fi
 
-# Configure WLAN (Dual-Radio 802.11ax + Country ID + Open/OWE)
+# ---------------------------------------------------------
+# 5. Configure WLAN (Dual-Radio 802.11ax + Country ID + Open/OWE)
+# ---------------------------------------------------------
 if [ -n "$wlan_name" ]; then
-  # 1. Konfigurasi semua radio (wifi-device) sesuai band-nya
+  # Konfigurasi semua radio (wifi-device) sesuai band-nya
   for idx in 0 1; do
     band=$(uci -q get wireless.@wifi-device[$idx].band)
     if [ -n "$band" ]; then
@@ -43,13 +121,13 @@ if [ -n "$wlan_name" ]; then
         uci set wireless.@wifi-device[$idx].channel='13'
         uci set wireless.@wifi-device[$idx].htmode='HE40'
       elif [ "$band" = "5g" ]; then
-        uci set wireless.@wifi-device[$idx].channel='161'
-        uci set wireless.@wifi-device[$idx].htmode='HE80'
+        uci set wireless.@wifi-device[$idx].channel='48'
+        uci set wireless.@wifi-device[$idx].htmode='HE160'
       fi
     fi
   done
 
-  # 2. Konfigurasi semua interface SSID (wifi-iface) dengan nama seragam
+  # Konfigurasi semua interface SSID (wifi-iface) dengan nama seragam
   for idx in 0 1; do
     if uci -q get wireless.@wifi-iface[$idx] >/dev/null; then
       uci set wireless.@wifi-iface[$idx].disabled='0'
@@ -62,12 +140,23 @@ if [ -n "$wlan_name" ]; then
   uci commit wireless
 fi
 
-# Configure PPPoE
-if [ -n "$pppoe_username" -a -n "$pppoe_password" ]; then
-  uci set network.wan.proto=pppoe
-  uci set network.wan.username="$pppoe_username"
-  uci set network.wan.password="$pppoe_password"
-  uci commit network
-fi
+# ---------------------------------------------------------
+# 6. Menambahkan repository fantastic cortex a53
+# ---------------------------------------------------------
+KEYID=20241123170031
+mkdir -p /etc/apk/keys 2>/dev/null
+
+cat <<- PUBKEY > /etc/apk/keys/fantastic-packages-${KEYID}.pem
+-----BEGIN PUBLIC KEY-----
+MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEP1bBDT4R1QuhUWY5qqI1FNQ0rshE
+Oh51xeVcLaZoYkUWNTBUtlTQNGsWIcFFn66cun4DFY1kLTzF8k5V140ZXg==
+-----END PUBLIC KEY-----
+PUBKEY
+
+cat << EOF > /etc/apk/repositories.d/fantastic.list
+https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/luci/packages.adb
+https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/packages/packages.adb
+https://fantastic-packages.github.io/releases/25.12/packages/aarch64_cortex-a53/special/packages.adb
+EOF
 
 echo "All done!"
